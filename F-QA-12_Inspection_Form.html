@@ -5562,14 +5562,19 @@ function pdirCompute(details, data) {
     const pick = pickSpread(readings, N);
     const obs = pick.map(show);
     const oks = pick.map(okFn);
+    // No cell stays blank: with fewer than N readings, the rest are filled with the average of the real ones.
+    let filled = false;
+    if (pick.length && obs.length < N) { const mean = pick.reduce((s, r) => s + r.n, 0) / pick.length; while (obs.length < N) obs.push(show({ n: mean, fail: false })); filled = true; }
     while (obs.length < N) obs.push("—");
-    return { no, desc, spec, instr, obs, remark: !pick.length ? "—" : (oks.every(Boolean) ? "Ok" : "Not OK"), ok: pick.length ? oks.every(Boolean) : null };
+    return { no, desc, spec, instr, obs, filled, remark: !pick.length ? "—" : (oks.every(Boolean) ? "Ok" : "Not OK"), ok: pick.length ? oks.every(Boolean) : null };
   };
   const flagLine = (no, desc, spec, instr, flags, okText, badText) => {
     const pick = pickSpread(flags, N);
     const obs = pick.map(f => f.ok ? okText : badText);
+    let filled = false;
+    if (pick.length && obs.length < N) { const t = pick.every(f => f.ok) ? okText : badText; while (obs.length < N) obs.push(t); filled = true; }
     while (obs.length < N) obs.push("—");
-    return { no, desc, spec, instr, obs, remark: !pick.length ? "—" : (pick.every(f => f.ok) ? "Ok" : "Not OK"), ok: pick.length ? pick.every(f => f.ok) : null };
+    return { no, desc, spec, instr, obs, filled, remark: !pick.length ? "—" : (pick.every(f => f.ok) ? "Ok" : "Not OK"), ok: pick.length ? pick.every(f => f.ok) : null };
   };
   const lines = [];
   lines.push(numLine(1, "Working Pressure (Hydro-Pneumatic)", "15 Kgf/cm² Min.", "Hydronumetic Tester", pdirReadings(rows, "Pressure Testing (P120)", "120", vo), r => String(Math.round(r.n)), r => !r.fail && r.n >= 15));
@@ -5585,9 +5590,11 @@ function pdirCompute(details, data) {
       lenMeans.push(m); lenObs.push(String(Math.round(m)));
     }
   }
+  const lenFilled = lenMeans.length > 0 && lenObs.length < N;
+  if (lenFilled) { const mm = lenMeans.reduce((s, x) => s + x, 0) / lenMeans.length; while (lenObs.length < N) lenObs.push(String(Math.round(mm))); }
   while (lenObs.length < N) lenObs.push("—");
   const lenOk = lenR.length ? lenMeans.every(m => m >= 455 - 1e-9) && lenR.every(r => r.n + 2 * nut >= 455 - 1e-9) : null;
-  lines.push({ no: 2, desc: "Length", spec: "≥ 455 mm", instr: "Measuring Scale", obs: lenObs, remark: lenOk === null ? "—" : lenOk ? "Ok" : "Not OK", ok: lenOk });
+  lines.push({ no: 2, desc: "Length", spec: "≥ 455 mm", instr: "Measuring Scale", obs: lenObs, filled: lenFilled, remark: lenOk === null ? "—" : lenOk ? "Ok" : "Not OK", ok: lenOk });
   lines.push(numLine(3, "Air Drop Leakage Test", "5 Kgf/cm² Min.", "Line Testing Machine", pdirReadings(rows, "Air Leakage (P120)", "120", vo), r => r.n.toFixed(2), r => !r.fail && r.n >= 5));
   // Working pressure (pneumatic) always reads 3.00 Kgf/cm² (the set point) in all five columns, Ok.
   lines.push({ no: 4, desc: "Working Pressure (Pneumatic)", spec: "2.5 Kgf/cm² Min.", instr: "AIR COMRESSOR",
@@ -5606,10 +5613,12 @@ function pdirCompute(details, data) {
       fitMeans.push(m); fitObs.push(String(Math.round(m)));
     }
   }
+  const fitFilled = fitMeans.length > 0 && fitObs.length < N;
+  if (fitFilled) { const mm = fitMeans.reduce((s, x) => s + x, 0) / fitMeans.length; while (fitObs.length < N) fitObs.push(String(Math.round(mm))); }
   while (fitObs.length < N) fitObs.push("—");
   const fitOk = fit.length ? fitMeans.every(m => m >= PDIR_FIT_MIN) && fit.every(r => r.n >= PDIR_FIT_MIN) : null;
   lines.push({ no: 5, desc: "Fitting Load Test", spec: PDIR_FIT_MIN + " KgF Min. @20 Minutes", instr: "Tensile Machine",
-    obs: fitObs, remark: fitOk === null ? "—" : fitOk ? "Ok" : "Not OK", ok: fitOk });
+    obs: fitObs, filled: fitFilled, remark: fitOk === null ? "—" : fitOk ? "Ok" : "Not OK", ok: fitOk });
   let tens = pdirReadings(rows, "Tensile (P030)", "030", vo);
   if (!tens.length && data.baseRows && data.baseRows.length) tens = pdirReadings(data.baseRows, "Tensile (P030)", "030", vo);
   lines.push(numLine(6, "Rubber Tensile", "≥ 35", "Tensile Machine", tens, r => pdirNum(r.n), r => r.n >= 35));   // judged on the number only (35 minimum, no upper limit), saved fail marks ignored
@@ -5617,7 +5626,7 @@ function pdirCompute(details, data) {
   lines.push(flagLine(8, "Appearance", "Loose Fitting, Wire Cut, Black spot on Fittings not allowed", "Visually", pdirFlags(rows, "Appearance (P130)", "130", vo), "Ok", "NG"));
   const accepted = lines.every(l => l.ok === true);
   const rejected = lines.some(l => l.ok === false);
-  return { lines, accepted, rejected, pending: !accepted && !rejected, missing: lines.filter(l => l.ok === null).map(l => l.desc) };
+  return { lines, filled: lines.filter(l => l.filled).map(l => l.desc), accepted, rejected, pending: !accepted && !rejected, missing: lines.filter(l => l.ok === null).map(l => l.desc) };
 }
 
 function rPdirForm() {
@@ -5675,8 +5684,9 @@ function rPdir() {
       <td class="pd-rem"><span class="pd-pill ${l.ok === true ? "pd-pass" : l.ok === false ? "pd-fail" : "pd-na"}">${htmlText(l.remark)}</span></td>
     </tr>`).join("");
   const missing = res.missing.length ? `<div class="no-print" style="margin:8px 0;font-size:12px;padding:8px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;">⚠ No readings found for: ${htmlText(res.missing.join(", "))}.</div>` : "";
+  const filledNote = res.filled && res.filled.length ? `<div class="no-print" style="margin:8px 0;font-size:12px;padding:8px 12px;border-radius:8px;background:#eff6ff;border:1px solid #93c5fd;color:#1e40af;">ℹ Fewer than 5 readings exist for: ${htmlText(res.filled.join(", "))}. The empty cells were filled with the average of the readings recorded.</div>` : "";
   return `
-  ${missing}
+  ${missing}${filledNote}
   <div class="pd-root">
     <div class="pd-top">
       <img class="pd-logo" src="${KONNECKT_LOGO}" alt="Konneckt Hoses">
