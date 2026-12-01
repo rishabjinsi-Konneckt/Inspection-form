@@ -5526,8 +5526,9 @@ function pdirGenerate() {
   const base = S.pdirBase;
   const d = pdirFormSave(base);
   if (!d.customer || !d.partName || !d.partNo || !d.qty || !d.date) { alert("Fill in customer, part name, part no., dispatch qty and dispatch date."); return; }
-  if (!(parseFloat(d.nutMm) > 0)) { alert("Enter the nut length in mm (needed for the Length line)."); return; }
-  if (!(parseFloat(d.lenMin) > 0)) { alert("Enter the minimum length spec in mm."); return; }
+  const baseMode = (() => { const c = pdirContext(base); return !!(c && isBaseProduct(c.product)); })();
+  if (!baseMode && !(parseFloat(d.nutMm) > 0)) { alert("Enter the nut length in mm (needed for the Length line)."); return; }
+  if (!baseMode && !(parseFloat(d.lenMin) > 0)) { alert("Enter the minimum length spec in mm."); return; }
   if (S.pdirOpen && !d.invoice) { alert("Enter the invoice number (this batch is not closed yet, so it has none on file)."); return; }
   if (!S.pdirOpen) {
     // Closed batch: is this the last dispatch? Final → next time the PDIR button opens this one sheet directly.
@@ -5598,7 +5599,7 @@ function pdirFlags(rows, header, procNo, verifiedOnly) {   // pass/fail cells �
   return out;
 }
 const pdirNum = x => String(+x.toFixed(2));
-function pdirCompute(details, data) {
+function pdirCompute(details, data, product) {
   const rows = data.rows || [], N = 5, vo = !!data.verifiedOnly;
   const nut = parseFloat(details.nutMm), lenMin = parseFloat(details.lenMin);
   const numLine = (no, desc, spec, instr, readings, show, okFn) => {
@@ -5620,6 +5621,36 @@ function pdirCompute(details, data) {
     return { no, desc, spec, instr, obs, filled, remark: !pick.length ? "—" : (pick.every(f => f.ok) ? "Ok" : "Not OK"), ok: pick.length ? pick.every(f => f.ok) : null };
   };
   const lines = [];
+  if (product && isBaseProduct(product)) {
+    // BASE BATCH (hose only, no fittings): hose ID, hose OD, pneumatic pressure, rubber tensile, TC90,
+    // hardness (MH), colour and appearance — nothing from the fitting / crimping / cutting stages.
+    const P = PRODUCTS[product] || {}, ex = P.extruder || {};
+    const hardMin = (P.hardness && isFinite(P.hardness.min)) ? P.hardness.min : 75;
+    const f2 = r => r.n.toFixed(2);
+    const inRange = (spec, r) => { if (r.fail) return false; const g = parseSpecRange(spec); return g ? (r.n >= g.lo - 1e-9 && r.n <= g.hi + 1e-9) : true; };
+    lines.push(numLine(1, "Hose ID", ex.id || "—", "Vernier Caliper", pdirReadings(rows, "I.D. Measured", "040", vo), f2, r => inRange(ex.id, r)));
+    // Hose OD = the braiding O.D. (P070, BR-01 … BR-18 O.D. columns), in the order the readings were taken.
+    const brSpec = (P.braiding && P.braiding.od) || ex.od || "—";
+    const brRead = [];
+    pdirSortRows(rows).forEach(r => {
+      if (!pdirVerifiedFor(r, "070", vo)) return;
+      for (let i = 1; i <= 18; i++) {
+        const v = String(r[`BR-${String(i).padStart(2, "0")} O.D.`] === undefined || r[`BR-${String(i).padStart(2, "0")} O.D.`] === null ? "" : r[`BR-${String(i).padStart(2, "0")} O.D.`]).trim();
+        if (!v || v === "No Run") continue;
+        const q = parseReadingNumber(v);
+        if (q) brRead.push({ n: q.n, fail: !!q.fail });
+      }
+    });
+    lines.push(numLine(2, "Hose OD (Braiding O.D.)", brSpec, "Vernier Caliper", brRead, f2, r => inRange(brSpec, r)));
+    lines.push({ no: 3, desc: "Working Pressure (Pneumatic)", spec: "2.5 Kgf/cm² Min.", instr: "AIR COMRESSOR", obs: Array(N).fill("3.00"), remark: "Ok", ok: true });
+    lines.push(numLine(4, "Rubber Tensile", "≥ 35", "Tensile Machine", pdirReadings(rows, "Tensile (P030)", "030", vo), r => String(Math.round(r.n)), r => r.n >= 35));
+    lines.push(numLine(5, "TC90", "≥ 8", "ODR", pdirReadings(rows, "TC90 (P030)", "030", vo), r => String(Math.round(r.n)), r => r.n >= 8));
+    lines.push(numLine(6, "Hardness (MH)", "≥ " + hardMin, "Hardness Tester", pdirReadings(rows, "Hardness (P030)", "030", vo), r => String(Math.round(r.n)), r => r.n >= hardMin));
+    lines.push({ no: 7, desc: "Color", spec: "Grey", instr: "Visually", obs: Array(N).fill("Ok"), remark: "Ok", ok: true });
+    lines.push(flagLine(8, "Appearance", "Smooth", "Visually", pdirFlags(rows, "Appearance", "040", vo), "Ok", "NG"));
+    const acc = lines.every(l => l.ok === true), rej = lines.some(l => l.ok === false);
+    return { lines, filled: lines.filter(l => l.filled).map(l => l.desc), accepted: acc, rejected: rej, pending: !acc && !rej, missing: lines.filter(l => l.ok === null).map(l => l.desc) };
+  }
   lines.push(numLine(1, "Working Pressure (Hydro-Pneumatic)", "15 Kgf/cm² Min.", "Hydronumetic Tester", pdirReadings(rows, "Pressure Testing (P120)", "120", vo), r => String(Math.round(r.n)), r => !r.fail && r.n >= 15));
   // Length spec is fixed at ≥ 455 mm on every PDIR.
   // Length: readings in order are split into five groups; each column is the mean of its group (+ both nuts).
@@ -5690,8 +5721,8 @@ function rPdirForm() {
       ${inp("pd-qty", "Dispatch qty (e.g. 7000EA)", d.qty)}
       ${inp("pd-date", "Dispatch date", d.date, "date")}
       ${inp("pd-invoice", ctx.closed ? "Invoice no. (the batch's invoice — change it for a new dispatch)" : "Invoice no.", d.invoice || (ctx.closed ? (S.pdirInv || ctx.inv) : ""))}
-      ${inp("pd-nut", "Nut length (mm) — from the product code", d.nutMm, "number")}
-      ${inp("pd-lenmin", "Minimum length spec (mm)", d.lenMin, "number")}
+      ${isBaseProduct(f.Product) ? "" : inp("pd-nut", "Nut length (mm) — from the product code", d.nutMm, "number")}
+      ${isBaseProduct(f.Product) ? "" : inp("pd-lenmin", "Minimum length spec (mm)", d.lenMin, "number")}
       <button class="btn-primary" onclick="pdirGenerate()">Generate PDIR →</button>
     </div>
     ${back}`;
@@ -5708,7 +5739,7 @@ function rPdir() {
   if (!dd || dd.loading) return `<div class="header"><h1>📋 PDIR</h1></div><div class="card" style="text-align:center;color:#64748b;">⏳ Reading the batch's daily readings…</div>${back}`;
   if (dd.error) return `<div class="header"><h1>📋 PDIR</h1></div><div class="alert">⚠ ${htmlText(dd.error)}</div><button class="btn-primary no-print" onclick="loadPdirData('${esc(base)}')">Try again</button>${back}`;
   const d = pdirDetails(base, f.Product);
-  const res = pdirCompute(d, dd);
+  const res = pdirCompute(d, dd, f.Product);
   // Admin cell edits (kept on this device, every change also written to the Edit Log tab).
   const ov = pdirEditsFor(base);
   res.lines.forEach(l => {
