@@ -5387,6 +5387,49 @@ async function invoiceClicked(base) {
 }
 
 
+// ── Admin edits of single PDIR cells: kept per batch/invoice on this device and logged to the Edit Log tab ──
+const PDIR_EDIT_STORE = "fqa12_pdir_edits_v1";
+function pdirEditsAll() { try { return JSON.parse(localStorage.getItem(PDIR_EDIT_STORE) || "{}"); } catch (e) { return {}; } }
+function pdirEditsFor(base) { return pdirEditsAll()[pdirKey(base)] || {}; }
+function pdirEditLog(base, what, oldV, newV, reason) {
+  try {
+    const admin = LOGIN_USER, q = editQueue();
+    q.push([new Date().toISOString(), today(), base, "PDIR" + (S.pdirInv ? " · " + S.pdirInv : ""), "PDIR", what, "", oldV, "", newV, reason, admin, admin]);
+    saveEditQueue(q); flushEditLog();
+  } catch (e) { /* audit is best-effort */ }
+}
+function pdirEditCell(no, col) {
+  if (LOGIN_USER !== ADMIN_NAME) { alert("Only Admin can edit the PDIR."); return; }
+  const base = S.pdirBase, line = ((S.pdirShown || {}).lines || []).find(l => l.no === no);
+  if (!line) return;
+  const cur = col === 5 ? line.remark : line.obs[col];
+  const colName = col === 5 ? "Remarks" : "Reading " + (col + 1);
+  const nv = prompt(`Line ${no} · ${line.desc}\n${colName} is now: ${cur}\n\nNew value:`, cur);
+  if (nv === null) return;
+  const v = nv.trim();
+  if (!v) { alert("The cell can't be blank."); return; }
+  if (v === String(cur)) return;
+  const reason = (prompt("Reason for this change (required):", "") || "").trim();
+  if (!reason) { alert("A reason is required. Nothing was changed."); return; }
+  const all = pdirEditsAll(), k = pdirKey(base);
+  all[k] = all[k] || {};
+  all[k][no + ":" + col] = { v, reason, by: LOGIN_USER, at: new Date().toISOString() };
+  try { localStorage.setItem(PDIR_EDIT_STORE, JSON.stringify(all)); } catch (e) {}
+  pdirEditLog(base, `PDIR line ${no} ${line.desc} · ${colName}`, String(cur), v, reason);
+  render();
+}
+function pdirEditReset() {
+  if (LOGIN_USER !== ADMIN_NAME) return;
+  const base = S.pdirBase, all = pdirEditsAll(), k = pdirKey(base), n = Object.keys(all[k] || {}).length;
+  if (!n) return;
+  const reason = (prompt(`Undo all ${n} edit(s) on this PDIR?\n\nReason (required):`, "") || "").trim();
+  if (!reason) { alert("A reason is required. Nothing was changed."); return; }
+  delete all[k];
+  try { localStorage.setItem(PDIR_EDIT_STORE, JSON.stringify(all)); } catch (e) {}
+  pdirEditLog(base, `PDIR edits undone (${n})`, "edited", "original", reason);
+  render();
+}
+
 // Admin adds one more invoice to a finished batch (a batch can be dispatched on several invoices).
 // They are kept together, comma-separated, in the batch's Invoice No. cell.
 async function addInvoiceClicked(base) {
@@ -5666,6 +5709,17 @@ function rPdir() {
   if (dd.error) return `<div class="header"><h1>📋 PDIR</h1></div><div class="alert">⚠ ${htmlText(dd.error)}</div><button class="btn-primary no-print" onclick="loadPdirData('${esc(base)}')">Try again</button>${back}`;
   const d = pdirDetails(base, f.Product);
   const res = pdirCompute(d, dd);
+  // Admin cell edits (kept on this device, every change also written to the Edit Log tab).
+  const ov = pdirEditsFor(base);
+  res.lines.forEach(l => {
+    for (let c = 0; c < 5; c++) { const k = l.no + ":" + c; if (ov[k] !== undefined) l.obs[c] = ov[k].v; }
+    const kr = l.no + ":5";
+    if (ov[kr] !== undefined) { l.remark = ov[kr].v; l.ok = /^ok$/i.test(ov[kr].v) ? true : (/not ?ok|ng|reject/i.test(ov[kr].v) ? false : l.ok); }
+  });
+  res.accepted = res.lines.every(l => l.ok === true); res.rejected = res.lines.some(l => l.ok === false); res.pending = !res.accepted && !res.rejected;
+  S.pdirShown = res;
+  const editMode = !!S.pdirEdit && LOGIN_USER === ADMIN_NAME;
+  const ed = (l, c) => { const e = ov[l.no + ":" + c]; return (editMode ? ` onclick="pdirEditCell(${l.no},${c})" style="cursor:pointer;outline:2px dashed #3b82f6;outline-offset:-3px;"` : "") + (e ? ` data-edited="1" title="Edited by ${esc(e.by)} · ${esc(e.reason)}"` : ""); };
   const inv = ctx.closed ? (d.invoice || S.pdirInv || ctx.inv) : (d.invoice || "");
   const sg = ctx.closed ? effFinalSign(f, base) : { prep: topPerson(dd.rows, "Device ID"), ver: topPerson(dd.rows, "Verified By") };
   // Prepared-by time = when the last sheet of this batch was filled; Checked-by is stamped (with the
@@ -5680,13 +5734,17 @@ function rPdir() {
       <td class="pd-desc" style="background:${tint[i]};">${htmlText(l.desc)}</td>
       <td class="pd-spec">${htmlText(l.spec)}</td>
       <td class="pd-ins">${htmlText(l.instr)}</td>
-      ${l.obs.map(o => `<td class="pd-obs ${o === "NG" ? "pd-bad" : ""}">${htmlText(o)}</td>`).join("")}
-      <td class="pd-rem"><span class="pd-pill ${l.ok === true ? "pd-pass" : l.ok === false ? "pd-fail" : "pd-na"}">${htmlText(l.remark)}</span></td>
+      ${l.obs.map((o, ci) => `<td class="pd-obs ${o === "NG" ? "pd-bad" : ""}"${ed(l, ci)}>${htmlText(o)}</td>`).join("")}
+      <td class="pd-rem"${ed(l, 5)}><span class="pd-pill ${l.ok === true ? "pd-pass" : l.ok === false ? "pd-fail" : "pd-na"}">${htmlText(l.remark)}</span></td>
     </tr>`).join("");
   const missing = res.missing.length ? `<div class="no-print" style="margin:8px 0;font-size:12px;padding:8px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;">⚠ No readings found for: ${htmlText(res.missing.join(", "))}.</div>` : "";
   const filledNote = res.filled && res.filled.length ? `<div class="no-print" style="margin:8px 0;font-size:12px;padding:8px 12px;border-radius:8px;background:#eff6ff;border:1px solid #93c5fd;color:#1e40af;">ℹ Fewer than 5 readings exist for: ${htmlText(res.filled.join(", "))}. The empty cells were filled with the average of the readings recorded.</div>` : "";
+  const adminBar = LOGIN_USER === ADMIN_NAME ? `<div class="no-print" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;">
+    <button class="btn-outline" style="width:auto;margin:0;padding:9px 14px;font-size:12px;background:${editMode ? "#dbeafe" : "#fff"};" onclick="S.pdirEdit=!S.pdirEdit;render()">${editMode ? "✔ Done editing" : "✎ Edit cells (Admin)"}</button>
+    ${Object.keys(ov).length ? `<button class="btn-outline" style="width:auto;margin:0;padding:9px 14px;font-size:12px;" onclick="pdirEditReset()">↺ Undo all edits (${Object.keys(ov).length})</button>` : ""}
+    ${editMode ? `<span style="font-size:12px;color:#1e40af;align-self:center;">Tap any reading or remark to change it. A reason is required and every change is logged.</span>` : ""}</div>` : "";
   return `
-  ${missing}${filledNote}
+  ${missing}${filledNote}${adminBar}
   <div class="pd-root">
     <div class="pd-top">
       <img class="pd-logo" src="${KONNECKT_LOGO}" alt="Konneckt Hoses">
@@ -5729,6 +5787,7 @@ function rPdir() {
       .pd-tbl .pd-obs{font-weight:700;font-size:13px;} .pd-tbl .pd-bad{color:#b91c1c;background:#fee2e2;}
       .pd-tbl .pd-rem{padding:6px 3px;}
       .pd-pill{display:inline-block;white-space:nowrap;padding:3px 12px;border-radius:999px;font-weight:800;font-size:12px;}
+      @media screen{ .pd-tbl td[data-edited]{box-shadow:inset 0 0 0 2px #60a5fa;} }
       .pd-open{clear:both;margin-top:56px;text-align:right;font-size:9px;font-weight:600;color:#64748b;}
       .pd-pass{background:#dcfce7;color:#166534;border:1.5px solid #16a34a;} .pd-fail{background:#fee2e2;color:#991b1b;border:1.5px solid #dc2626;} .pd-na{background:#f1f5f9;color:#64748b;border:1.5px solid #cbd5e1;}
       .pd-sign{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:26px;}
