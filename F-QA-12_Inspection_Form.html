@@ -1869,7 +1869,7 @@ function photoReadNote(e) {
     return "⚠ Photo is blurry or unclear — retake";
   }
   const r = e.photoRead;
-  if (!r || r.pending) return "";
+  if (!r || r.pending || r.failed) return "";
   if (typeof e.value === "number" || e.gaugeUnit) {
     // Gauge photo (Process 120): the number comes from the photo itself.
     if (!r.readable || r.confidence === "low") return "⚠ Couldn't read the number on the photo — retake it, or type the number";
@@ -1888,6 +1888,11 @@ function photoNoteHtml(e) {
   const note = photoReadNote(e);
   if (note) return `<div class="photo-note photo-note-warn">${esc(note)}</div>`;
   if (e && e.photoRead && e.photoRead.pending) return `<div class="photo-note">&#128269; Checking photo&hellip;</div>`;
+  // Make the check visible: say when it matched, and when it could not run at all.
+  if (e && e.photo && e.result !== "NO_RUN" && e.photoRead && !(typeof e.value === "number" || e.gaugeUnit)) {
+    if (e.photoRead.failed) return `<div class="photo-note">&#9432; Photo reading check didn't run (service not reachable) — not verified. Retake the photo to try again.</div>`;
+    if (e.photoRead.readable && e.photoRead.confidence !== "low" && typeof e.photoRead.reading === "number" && parseSelectedRange(e.label)) return `<div class="photo-note" style="color:#15803d;">&#10003; Photo reads ${e.photoRead.reading.toFixed(2)} — matches your selection</div>`;
+  }
   return "";
 }
 
@@ -2064,11 +2069,11 @@ async function checkPhotoReading(kind, key) {
     if (res.ok && typeof data.readable === "boolean") {
       cur.photoRead = { readable: data.readable, reading: data.reading, confidence: data.confidence };
     } else {
-      delete cur.photoRead;                              // service unavailable — say nothing
+      cur.photoRead = { failed: true };                  // service unavailable — shown as "not checked", never blocks
     }
   } catch (err) {
     const cur = store[key];
-    if (cur && cur.photoRead && cur.photoRead.pending) delete cur.photoRead;
+    if (cur && cur.photoRead && cur.photoRead.pending) cur.photoRead = { failed: true };
   }
   render();
 }
