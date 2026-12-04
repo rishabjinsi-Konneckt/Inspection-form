@@ -1890,7 +1890,7 @@ function photoNoteHtml(e) {
   if (e && e.photoRead && e.photoRead.pending) return `<div class="photo-note">&#128269; Checking photo&hellip;</div>`;
   // Make the check visible: say when it matched, and when it could not run at all.
   if (e && e.photo && e.result !== "NO_RUN" && e.photoRead && !(typeof e.value === "number" || e.gaugeUnit)) {
-    if (e.photoRead.failed) return `<div class="photo-note">&#9432; Photo reading check didn't run (service not reachable) — not verified. Retake the photo to try again.</div>`;
+    if (e.photoRead.failed) return `<div class="photo-note">&#9432; Photo reading check didn't run (service not reachable${e.photoRead.why ? ": " + esc(e.photoRead.why) : ""}) — not verified. Retake the photo to try again.</div>`;
     if (e.photoRead.readable && e.photoRead.confidence !== "low" && typeof e.photoRead.reading === "number" && parseSelectedRange(e.label)) return `<div class="photo-note" style="color:#15803d;">&#10003; Photo reads ${e.photoRead.reading.toFixed(2)} — matches your selection</div>`;
   }
   return "";
@@ -2069,11 +2069,11 @@ async function checkPhotoReading(kind, key) {
     if (res.ok && typeof data.readable === "boolean") {
       cur.photoRead = { readable: data.readable, reading: data.reading, confidence: data.confidence };
     } else {
-      cur.photoRead = { failed: true };                  // service unavailable — shown as "not checked", never blocks
+      cur.photoRead = { failed: true, why: `${res.status}: ${(data && (typeof data.error === "string" ? data.error : JSON.stringify(data.error))) || "no reply"}`.slice(0, 120) };   // shown as "not checked", never blocks
     }
   } catch (err) {
     const cur = store[key];
-    if (cur && cur.photoRead && cur.photoRead.pending) cur.photoRead = { failed: true };
+    if (cur && cur.photoRead && cur.photoRead.pending) cur.photoRead = { failed: true, why: String(err && err.message || err).slice(0, 120) };
   }
   render();
 }
